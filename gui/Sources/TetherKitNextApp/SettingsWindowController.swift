@@ -68,6 +68,14 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         NSApp.activate()
     }
 
+    func windowDidMiniaturize(_ notification: Notification) {
+        model.settingsWindowDidMinimize()
+    }
+
+    func windowDidDeminiaturize(_ notification: Notification) {
+        model.settingsWindowDidOpen()
+    }
+
     func windowWillClose(_ notification: Notification) {
         model.settingsWindowDidClose()
         window.contentViewController = nil
@@ -105,6 +113,9 @@ struct SettingsWindowRoot: View {
         }
         .padding(.top, Design.Spacing.small)
         .navigationTitle(selection.wrappedValue.title)
+        .onChange(of: selection.wrappedValue, initial: true) { _, pane in
+            model.setSettingsPane(pane)
+        }
         .appAlerts(model: model, isPresenter: true)
         .helperConfirmations(model: model, confirmingUninstall: $confirmingHelperUninstall,
                              confirmingUpdate: $confirmingHelperUpdate)

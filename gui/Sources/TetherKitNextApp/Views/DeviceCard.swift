@@ -10,7 +10,7 @@ struct DeviceCard: View {
     @State private var showsAdvanced = false
 
     private var isLocked: Bool {
-        model.status.runState == .running || model.status.runState.isTransitional
+        model.runState == .running || model.runState.isTransitional
     }
 
     var body: some View {

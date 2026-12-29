@@ -9,14 +9,14 @@ import TetherKitNextUIModel
 struct StatusHeroCard: View {
     @Bindable var model: AppModel
 
-    private var accent: Color { Design.accent(for: model.status.runState) }
+    private var accent: Color { Design.accent(for: model.overviewStatus.runState) }
 
     var body: some View {
         // The hero is status chrome, not content: it floats on Liquid Glass; only
         // the ring carries the state's color. Connect/Disconnect is here as the
         // obvious primary action; the other pages have it in the toolbar.
         HStack(alignment: .center, spacing: Design.Spacing.large) {
-            StatusRing(status: model.status, accent: accent)
+            StatusRing(status: model.overviewStatus, accent: accent)
 
             VStack(alignment: .leading, spacing: Design.Spacing.small) {
                 headline
@@ -38,7 +38,7 @@ struct StatusHeroCard: View {
             Text(model.statusLabel)
                 .font(.system(.title2, design: .rounded).weight(.semibold))
 
-            if model.status.paused {
+            if model.overviewStatus.paused {
                 StatusBadge(text: L(.transferPaused), color: .orange)
             }
         }
@@ -46,9 +46,9 @@ struct StatusHeroCard: View {
 
     @ViewBuilder
     private var subline: some View {
-        if let failure = model.lastFailure, model.status.runState != .running, !model.status.runState.isTransitional {
+        if let failure = model.lastFailure, model.overviewStatus.runState != .running, !model.overviewStatus.runState.isTransitional {
             FailureBanner(failure: failure, style: .leading) { model.dismissFailure() }
-        } else if !model.status.deviceDescription.isEmpty {
+        } else if !model.overviewStatus.deviceDescription.isEmpty {
             Text(deviceSummary)
                 .font(.callout)
                 .foregroundStyle(.secondary)
@@ -66,15 +66,15 @@ struct StatusHeroCard: View {
 
     private var deviceSummary: String {
         var parts: [String] = []
-        if !model.status.vendorDescription.isEmpty {
-            parts.append(model.status.vendorDescription)
+        if !model.overviewStatus.vendorDescription.isEmpty {
+            parts.append(model.overviewStatus.vendorDescription)
         }
-        parts.append(model.status.deviceDescription)
-        if model.status.mtu > 0 {
-            parts.append("MTU \(model.status.mtu)")
+        parts.append(model.overviewStatus.deviceDescription)
+        if model.overviewStatus.mtu > 0 {
+            parts.append("MTU \(model.overviewStatus.mtu)")
         }
-        if model.status.linkSpeedMbps > 0 {
-            parts.append("\(model.status.linkSpeedMbps) Mbps")
+        if model.overviewStatus.linkSpeedMbps > 0 {
+            parts.append("\(model.overviewStatus.linkSpeedMbps) Mbps")
         }
         return parts.joined(separator: " · ")
     }
@@ -82,7 +82,7 @@ struct StatusHeroCard: View {
     /// Session time only: the interface and its addresses are in the network card right below.
     @ViewBuilder
     private var sessionTime: some View {
-        if model.status.runState == .running, let duration = model.connectedDuration {
+        if model.overviewStatus.runState == .running, let duration = model.connectedDuration {
             Label(Format.duration(duration), systemImage: "clock")
                 .font(.callout.monospacedDigit())
                 .foregroundStyle(.secondary)

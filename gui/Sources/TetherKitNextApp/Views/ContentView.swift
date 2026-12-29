@@ -20,6 +20,11 @@ struct ContentView: View {
         nonmutating set { storedPane = newValue.rawValue }
     }
 
+    private var visiblePane: Pane? {
+        guard model.helperAvailability.isAvailable, let style = model.interfaceStyle else { return nil }
+        return style == .full ? pane : .overview
+    }
+
     var body: some View {
         Group {
             // Setup assistant first; the layout is chosen only once the app works.
@@ -43,6 +48,9 @@ struct ContentView: View {
         }
         .animation(.smooth(duration: 0.25), value: model.helperAvailability)
         .animation(.smooth(duration: 0.25), value: model.interfaceStyle)
+        .onChange(of: visiblePane, initial: true) { _, selection in
+            model.setMainPane(selection)
+        }
         .onChange(of: advancedToolsEnabled) { _, enabled in
             // Forget an advanced page once the section is hidden, so turning it back on later
             // does not jump straight to it.
@@ -104,7 +112,7 @@ struct ContentView: View {
         switch item {
         case .settings where model.helperVersionMismatch != nil || model.availableUpdate != nil:
             return Text(verbatim: "1")
-        case .device where !model.devices.isEmpty && model.status.runState != .running:
+        case .device where !model.devices.isEmpty && model.runState != .running:
             return Text(verbatim: "\(model.devices.count)")
         default:
             return nil
@@ -144,7 +152,7 @@ struct PaneContent: View {
                 StatusHeroCard(model: model)
                 LinkKindCard(model: model)
                 EnvironmentWarningCard(environment: model.environment)
-                if model.status.runState == .running {
+                if model.runState == .running {
                     ThroughputCard(model: model)
                 }
                 NetworkSummaryCard(model: model) { select(.network) }
@@ -172,7 +180,7 @@ struct PaneContent: View {
 extension AppModel {
     /// Restarts the background component, asking first (`confirm`) while a session is running.
     func requestHelperUpdate(confirm: () -> Void) {
-        if status.runState == .running {
+        if runState == .running {
             confirm()
         } else {
             Task { await installHelper() }
@@ -265,7 +273,7 @@ private struct HelperConfirmations: ViewModifier {
 
     private var uninstallWarning: String {
         let base = L(.uninstallExplanation)
-        return model.status.runState == .running
+        return model.runState == .running
             ? L(.uninstallWhileRunningWarning) + base
             : base
     }
@@ -294,8 +302,8 @@ struct ConnectButton: View {
     @Bindable var model: AppModel
 
     var body: some View {
-        let isRunning = model.status.runState == .running
-        let isTransitional = model.status.runState.isTransitional
+        let isRunning = model.runState == .running
+        let isTransitional = model.runState.isTransitional
 
         Button {
             Task {
@@ -343,15 +351,14 @@ private struct SidebarStatus: View {
     var body: some View {
         HStack(spacing: Design.Spacing.small) {
             Circle()
-                .fill(Design.accent(for: model.status.runState))
+                .fill(Design.accent(for: model.runState))
                 .frame(width: 8, height: 8)
             VStack(alignment: .leading, spacing: 1) {
-                Text(model.statusLabel)
+                Text(model.sidebarLabel)
                     .font(.callout.weight(.medium))
                     .lineLimit(1)
-                if model.status.runState == .running {
-                    Text("↓ \(Format.bitrate(model.throughput.receiveBitsPerSecond))  "
-                         + "↑ \(Format.bitrate(model.throughput.transmitBitsPerSecond))")
+                if model.runState == .running {
+                    Text(model.sidebarRates)
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -395,14 +402,14 @@ private struct NetworkSummaryCard: View {
         Card(title: L(.paneNetwork), systemImage: "network",
              accessory: AnyView(Button(L(.configureNetwork), action: configure)
                 .buttonStyle(.link))) {
-            if model.status.systemInterface.isEmpty {
+            if model.systemInterface.isEmpty {
                 Text(L(.connectBeforeConfiguring))
                     .font(.callout)
                     .foregroundStyle(.secondary)
             } else {
                 Grid(alignment: .leading, horizontalSpacing: Design.Spacing.large,
                      verticalSpacing: Design.Spacing.tight) {
-                    row(L(.interfaceLabel), model.status.systemInterface)
+                    row(L(.interfaceLabel), model.systemInterface)
                     row(L(.ipAddress), model.networkState.hasAddress
                         ? model.networkState.address : L(.notConfigured))
                     row(L(.router), model.networkState.router.isEmpty

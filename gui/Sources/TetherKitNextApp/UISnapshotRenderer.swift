@@ -70,6 +70,10 @@ enum UISnapshotRenderer {
                 let method = await capture(scene: scene, model: model,
                                            to: directory.appendingPathComponent(file))
                 assert(model.throughput == expectedThroughput, "Rendering \(scene.id) changed the simulated rates")
+                if scene.kind == .panel, model.runState == .running {
+                    assert(model.menuPanel.download == Format.bitrate(expectedThroughput.receiveBitsPerSecond))
+                    assert(model.menuPanel.upload == Format.bitrate(expectedThroughput.transmitBitsPerSecond))
+                }
                 print("snapshot \(file): \(method)")
                 manifest.append([
                     "order": order, "id": scene.id, "flow": scene.flow, "title": scene.title,

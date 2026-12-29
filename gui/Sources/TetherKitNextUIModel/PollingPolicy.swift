@@ -1,63 +1,88 @@
 import Foundation
 
-/// How often the app talks to the background component, and which parts of a poll are due.
-///
-/// The menu bar item shows live rates, so polling continues after the main window closes. In that state only the
-/// rate needs to be fresh: the version check, the log feed and the network readback can run every few seconds, and
-/// the rate once per second is enough for a status item. Each poll is an XPC round trip per item and an update of
-/// every view that reads the model, so this is what keeps the app's idle CPU low.
+/// Secondary work shares the status timer. Spacing is a minimum, rounded up to the next poll.
 public enum PollingPolicy {
-    /// What the app currently shows.
     public struct Context: Equatable, Sendable {
-        /// The main window is on screen (not closed, not minimized).
         public var windowVisible: Bool
-        /// The menu bar panel is open.
         public var menuPanelVisible: Bool
-        /// A session is running, starting or stopping.
         public var sessionActive: Bool
-        /// The menu bar item shows live rates.
         public var menuBarShowsSpeed: Bool
+        public var activityVisible: Bool
+        public var changingSession: Bool
+        public var installingHelper: Bool
+        public var waitingForAddress: Bool
 
-        public init(windowVisible: Bool, menuPanelVisible: Bool, sessionActive: Bool, menuBarShowsSpeed: Bool) {
+        public init(windowVisible: Bool, menuPanelVisible: Bool, sessionActive: Bool, menuBarShowsSpeed: Bool,
+                    activityVisible: Bool = false, changingSession: Bool = false,
+                    installingHelper: Bool = false, waitingForAddress: Bool = false) {
             self.windowVisible = windowVisible
             self.menuPanelVisible = menuPanelVisible
             self.sessionActive = sessionActive
             self.menuBarShowsSpeed = menuBarShowsSpeed
+            self.activityVisible = activityVisible
+            self.changingSession = changingSession
+            self.installingHelper = installingHelper
+            self.waitingForAddress = waitingForAddress
         }
 
-        /// Someone is looking at a surface that shows details.
         public var isForeground: Bool { windowVisible || menuPanelVisible }
     }
 
-    /// The parts of a poll that may be skipped in the background.
     public enum Work: CaseIterable, Sendable {
-        /// Daemon version and protocol revision (detects a restarted or replaced daemon).
-        case helperVersion
-        /// The log and notice feed. The daemon buffers it, so draining less often loses nothing.
-        case feed
-        /// The interface's addresses, router and DNS.
-        case network
+        case helperVersion, feed, network, devices
     }
 
-    /// The delay between two polls.
-    public static func interval(_ context: Context) -> Duration {
-        if context.isForeground { return .milliseconds(500) }
-        if context.sessionActive && context.menuBarShowsSpeed { return .seconds(1) }
-        return .seconds(2)
+    public struct Timing: Sendable {
+        var foreground: Duration = .milliseconds(500)
+        var liveRate: Duration = .seconds(1)
+        var standby: Duration = .seconds(2)
+        var version: TimeInterval = 10
+        var feed: TimeInterval = 5
+        var network: TimeInterval = 5
+        var devices: TimeInterval = 2
+        var windowFeed: TimeInterval = 1
+        var activityFeed: TimeInterval = 0
+        var windowNetwork: TimeInterval = 2
+        var standbyNetwork: TimeInterval = .infinity
+        var foregroundLimit: TimeInterval = .infinity
+
+        public static let adaptive = Timing()
+
+        /// A zero limit runs version, feed and network on every foreground tick.
+        public static let fullForeground = Timing(standbyNetwork: 5, foregroundLimit: 0)
     }
 
-    /// The minimum time between two runs of `work`; 0 means every poll.
-    public static func spacing(for work: Work, _ context: Context) -> TimeInterval {
-        if context.isForeground { return 0 }
+    public static func interval(_ context: Context, timing: Timing = .adaptive) -> Duration {
+        if context.isForeground || context.changingSession || context.waitingForAddress || context.installingHelper {
+            return timing.foreground
+        }
+        if context.sessionActive && context.menuBarShowsSpeed { return timing.liveRate }
+        return timing.standby
+    }
+
+    public static func spacing(for work: Work, _ context: Context, timing: Timing = .adaptive) -> TimeInterval {
+        let limit = context.isForeground ? timing.foregroundLimit : .infinity
         switch work {
-        case .helperVersion: return 10
-        case .feed, .network: return 5
+        case .helperVersion:
+            return context.installingHelper ? 0 : min(limit, timing.version)
+        case .feed:
+            guard context.windowVisible else { return min(limit, timing.feed) }
+            return min(limit, context.activityVisible ? timing.activityFeed : timing.windowFeed)
+        case .network:
+            if context.waitingForAddress { return 0 }
+            if context.windowVisible { return min(limit, timing.windowNetwork) }
+            if context.menuPanelVisible || (context.sessionActive && context.menuBarShowsSpeed) {
+                return min(limit, timing.network)
+            }
+            return timing.standbyNetwork
+        case .devices:
+            return timing.devices
         }
     }
 
-    /// Whether `work` is due, given when it last ran (monotonic seconds; nil = never).
-    public static func isDue(_ work: Work, lastRun: TimeInterval?, now: TimeInterval, _ context: Context) -> Bool {
+    public static func isDue(_ work: Work, lastRun: TimeInterval?, now: TimeInterval,
+                             _ context: Context, timing: Timing = .adaptive) -> Bool {
         guard let lastRun else { return true }
-        return now - lastRun >= spacing(for: work, context)
+        return now - lastRun >= spacing(for: work, context, timing: timing)
     }
 }

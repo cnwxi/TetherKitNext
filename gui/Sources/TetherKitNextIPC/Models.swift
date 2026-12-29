@@ -321,8 +321,7 @@ public struct LogEntry: Codable, Hashable, Identifiable, Sendable {
 
 /// The reply to one `drainFeed` call: pending logs and notices.
 ///
-/// Events and logs share one call to keep XPC round trips at one per refresh period; the UI refreshes every
-/// 500 ms, and separate fetches would double the inter-process round trips.
+/// Events and logs share one XPC round trip whenever the app drains the feed.
 public struct HelperFeed: Codable, Sendable {
     public var logs: [LogEntry]
     /// The number of dropped log entries (the oldest are dropped when the buffer fills); the UI uses it to show "the

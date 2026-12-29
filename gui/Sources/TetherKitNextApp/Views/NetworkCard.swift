@@ -17,7 +17,7 @@ struct NetworkCard: View {
 
     /// Before a session there is no interface to apply to, but the settings stay editable: they are saved as they
     /// change and applied automatically on connect, so only Apply/Clear wait for it.
-    private var interfaceReady: Bool { !model.status.systemInterface.isEmpty }
+    private var interfaceReady: Bool { !model.systemInterface.isEmpty }
 
     private var canAddDNS: Bool {
         // The upper limit matches the C ABI's TK_DNS_MAX; extra entries would be dropped, so do not let them be added.
@@ -57,7 +57,7 @@ struct NetworkCard: View {
                 if interfaceReady {
                     Divider()
                     EffectiveStateView(state: model.networkState,
-                                       interface: model.status.systemInterface)
+                                       interface: model.systemInterface)
                 }
             }
         }
@@ -66,7 +66,7 @@ struct NetworkCard: View {
     @ViewBuilder
     private var interfaceBadge: some View {
         if interfaceReady {
-            StatusBadge(text: model.status.systemInterface, color: .secondary)
+            StatusBadge(text: model.systemInterface, color: .secondary)
         }
     }
 

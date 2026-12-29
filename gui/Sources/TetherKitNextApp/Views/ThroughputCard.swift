@@ -106,8 +106,8 @@ struct ThroughputCard: View {
 
     private var totalsRow: some View {
         HStack(spacing: Design.Spacing.medium) {
-            MetricTile(caption: L(.totalDownstream), value: Format.bytes(model.status.rxBytes))
-            MetricTile(caption: L(.totalUpstream), value: Format.bytes(model.status.txBytes))
+            MetricTile(caption: L(.totalDownstream), value: Format.bytes(model.overviewStatus.rxBytes))
+            MetricTile(caption: L(.totalUpstream), value: Format.bytes(model.overviewStatus.txBytes))
         }
     }
 
@@ -117,14 +117,14 @@ struct ThroughputCard: View {
                        value: "\(Format.packetsPerSecond(model.throughput.receivePacketsPerSecond)) pps")
             MetricTile(caption: L(.throughputUpstreamFPS),
                        value: "\(Format.packetsPerSecond(model.throughput.transmitPacketsPerSecond)) pps")
-            MetricTile(caption: L(.downstreamFrames), value: Format.count(model.status.rxFrames))
-            MetricTile(caption: L(.upstreamFrames), value: Format.count(model.status.txFrames))
+            MetricTile(caption: L(.downstreamFrames), value: Format.count(model.overviewStatus.rxFrames))
+            MetricTile(caption: L(.upstreamFrames), value: Format.count(model.overviewStatus.txFrames))
         }
     }
 
     private var hasDrops: Bool {
-        model.status.rxDropped > 0 || model.status.txDropped > 0
-            || model.status.linkKernelDrops > 0 || model.status.txBackpressure > 0
+        model.overviewStatus.rxDropped > 0 || model.overviewStatus.txDropped > 0
+            || model.overviewStatus.linkKernelDrops > 0 || model.overviewStatus.txBackpressure > 0
     }
 
     /// Packet loss hint.
@@ -134,10 +134,10 @@ struct ThroughputCard: View {
     /// too slowly, and backpressure means the USB side cannot send. Merged, one could not tell which to tune.
     private var dropHint: some View {
         HStack(spacing: Design.Spacing.medium) {
-            MetricTile(caption: L(.downstreamDropped), value: Format.count(model.status.rxDropped), tint: .orange)
-            MetricTile(caption: L(.upstreamDropped), value: Format.count(model.status.txDropped), tint: .orange)
-            MetricTile(caption: L(.kernelDrops), value: Format.count(model.status.linkKernelDrops), tint: .orange)
-            MetricTile(caption: L(.transmitBackpressure), value: Format.count(model.status.txBackpressure),
+            MetricTile(caption: L(.downstreamDropped), value: Format.count(model.overviewStatus.rxDropped), tint: .orange)
+            MetricTile(caption: L(.upstreamDropped), value: Format.count(model.overviewStatus.txDropped), tint: .orange)
+            MetricTile(caption: L(.kernelDrops), value: Format.count(model.overviewStatus.linkKernelDrops), tint: .orange)
+            MetricTile(caption: L(.transmitBackpressure), value: Format.count(model.overviewStatus.txBackpressure),
                        tint: .orange)
         }
     }

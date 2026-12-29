@@ -65,10 +65,11 @@ struct LogCard: View {
     }
 
     private var logList: some View {
-        ScrollViewReader { proxy in
+        let entries = model.filteredLogs
+        return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 2) {
-                    ForEach(model.filteredLogs) { entry in
+                    ForEach(entries) { entry in
                         LogRow(entry: entry)
                             .id(entry.id)
                     }
@@ -92,7 +93,7 @@ struct LogCard: View {
             .clipShape(RoundedRectangle(cornerRadius: Design.Radius.control))
             // No animation: at several lines a second, each new animated scroll interrupts the previous one and the
             // view jitters.
-            .onChange(of: model.filteredLogs.last?.id) { _, newValue in
+            .onChange(of: entries.last?.id) { _, newValue in
                 guard autoScroll, let newValue else { return }
                 proxy.scrollTo(newValue, anchor: .bottom)
             }

@@ -22,11 +22,23 @@ final class AppModel {
     private(set) var helperVersionMismatch: HelperVersionMismatch?
     private(set) var environment: EnvironmentReport?
     private(set) var devices: [DeviceDescriptor] = []
-    private(set) var status: SessionStatus = .idle
+    /// Only the visible overview and simple layout consume the full counter snapshot.
+    private(set) var overviewStatus: SessionStatus = .idle
+    @ObservationIgnored private var status: SessionStatus = .idle {
+        didSet {
+            if runState != status.runState { runState = status.runState }
+            if systemInterface != status.systemInterface { systemInterface = status.systemInterface }
+        }
+    }
+    /// Controls and network forms must ignore counter and timestamp changes.
+    private(set) var runState: RunState = .idle
+    private(set) var systemInterface = ""
     /// Why the last session failed, kept after the daemon reports `.idle` again (see `SessionFailure`).
     /// Cleared by `dismissFailure()` or a new session.
     private(set) var lastFailure: SessionFailure?
     private(set) var networkState: NetworkState = .empty
+    private(set) var sidebarLabel = ""
+    private(set) var sidebarRates = ""
     private(set) var throughput: ThroughputSample = .zero
     private(set) var throughputHistory: [ThroughputSample] = []
     private(set) var logs: [LogEntry] = []
@@ -35,6 +47,10 @@ final class AppModel {
     private(set) var helperNeedsApproval = false
     /// `installHelper()` is restarting the daemon, which is briefly unreachable.
     private var isRestartingHelper = false
+    @ObservationIgnored private var isInstallingHelper = false
+    @ObservationIgnored private var isStoppingSession = false
+    @ObservationIgnored private var isApplyingDHCP = false
+    @ObservationIgnored private var networkRevision: UInt64 = 0
     /// State of the `/usr/local/bin/tetherkitnext-cli` link.
     private(set) var commandLineToolState: CommandLineToolState = .current
 
@@ -107,17 +123,19 @@ final class AppModel {
     // MARK: - Internal
 
     private let client = HelperClient()
-    private var pollingTask: Task<Void, Never>?
+    private let timing: PollingPolicy.Timing = .adaptive
+    @ObservationIgnored private var polling: PollingCoordinator?
+    @ObservationIgnored private var statusReadSucceeded = false
+    let menuPanel = MenuBarPanelDisplay()
     let menuBar = MenuBarDisplay()
     @ObservationIgnored private var sampler = ThroughputSampler()
     private var sessionStartedAt: Date?
-    /// The moment of the last device enumeration. A monotonic clock avoids negative intervals when the system time
-    /// changes.
-    private var lastDeviceRefresh: ContinuousClock.Instant?
+    @ObservationIgnored private var mainPane: Pane?
+    @ObservationIgnored private var settingsPane: Pane?
+    @ObservationIgnored private var settingsVisible = false
 
-    /// Whether the main window is visible (not closed or minimized). It only affects the polling pace; the Dock
-    /// icon policy is derived from AppKit window notifications in AppDelegate.
-    private var isWindowVisible = true
+    /// Visibility controls polling and chart publication. AppDelegate handles Dock icon policy separately.
+    @ObservationIgnored private var isWindowVisible = true
 
     /// Whether the main window's view tree exists. Closing the window only orders it out, and a hidden SwiftUI
     /// tree still re-runs layout (charts included) on every model change, so it is dropped while closed and
@@ -125,19 +143,13 @@ final class AppModel {
     private(set) var showsWindowContent = true
 
     /// The menu bar panel is open: it shows details, so polling runs at the foreground pace.
-    private var isMenuPanelVisible = false
+    @ObservationIgnored private var isMenuPanelVisible = false
 
     /// When each part of a poll last ran (monotonic seconds), for `PollingPolicy.isDue`.
     @ObservationIgnored private var lastPollWork: [PollingPolicy.Work: TimeInterval] = [:]
 
     /// Touch ID / administrator authorization for privileged daemon calls, with its credential cache.
     @ObservationIgnored private let authorization = PrivilegedAuthorization()
-
-    /// The minimum interval of device enumeration.
-    ///
-    /// Enumeration needs libusb_open to read string descriptors, so it runs much slower than status polling.
-    /// A 2-second plug/unplug delay is imperceptible and cuts the overhead to a quarter.
-    private static let deviceRefreshInterval: Duration = .seconds(2)
 
     /// The number of log lines kept.
     ///
@@ -154,6 +166,7 @@ final class AppModel {
         TetherKitNextLibrary.setLanguage(resolved)
         UserDefaults.standard.set(preference.rawValue, forKey: Self.languageDefaultsKey)
         languageRevision += 1
+        updateVisibleLabels()
         Task { await client.setLanguage(resolved) }
     }
 
@@ -173,7 +186,7 @@ final class AppModel {
     private static let languageDefaultsKey = "TetherKitNextLanguagePreference"
 
     func start() {
-        guard pollingTask == nil else { return }
+        guard polling == nil else { return }
         // First: whether this install existed before layouts must be measured before anything below writes a
         // preference (language, window frame, updater state).
         let existingInstall = decideInterfaceStyle()
@@ -181,15 +194,12 @@ final class AppModel {
         networkWatcher.start()
         restoreLanguagePreference()
         restoreNetworkConfiguration()
-        pollingTask = Task { [weak self] in
-            while !Task.isCancelled {
-                guard let self else { return }
-                await self.refresh()
-                // The interval is dynamic: smooth while a session runs or the window is open, slower in background
-                // standby.
-                try? await Task.sleep(for: self.pollDelay)
-            }
+        polling = PollingCoordinator { [weak self] forced in
+            guard let self else { return nil }
+            await self.refresh(forcing: forced)
+            return PollingPolicy.interval(self.pollingContext, timing: self.timing)
         }
+        polling?.request()
         restoreKnownUpdate()
         // Starts Sparkle (when this build is configured for it) with the user's setting. Scheduled updates it
         // does not show itself light up the same hint as the check-only flow.
@@ -210,13 +220,11 @@ final class AppModel {
     /// Refreshes at once: background polling may be sleeping in its 2-second interval, and the first glance at
     /// the opened window should not show stale data.
     func windowDidAppear() {
-        // Called on every key-window change (sheets, alerts, app switches). Refresh only when the window was really
-        // hidden: an extra refresh() interleaves with the polling loop's own at every await and can apply replies
-        // out of order.
         guard !isWindowVisible else { return }
         isWindowVisible = true
-        publishThroughput(includeHistory: true)
-        Task { await refresh() }
+        updateVisibleLabels()
+        publishOverview()
+        polling?.request(visibleWork.union([.network]))
     }
 
     /// The main window is hidden (closed or minimized). Polling continues for the menu bar but slows down.
@@ -226,7 +234,6 @@ final class AppModel {
 
     /// The main window is about to be shown: rebuild its view tree first, so it never appears empty.
     func mainWindowWillShow() {
-        if !showsWindowContent { publishThroughput(includeHistory: true) }
         showsWindowContent = true
     }
 
@@ -236,27 +243,67 @@ final class AppModel {
         windowDidDisappear()
     }
 
-    /// Whether the settings window of the simple layout is open (`SettingsWindowController`). It polls at the
-    /// foreground pace like the main window, and presents the app's alerts while it is open.
+    /// Alert ownership follows window lifetime, while polling follows visibility.
     private(set) var isSettingsWindowOpen = false
 
     func settingsWindowDidOpen() {
-        guard !isSettingsWindowOpen else { return }
+        guard !settingsVisible else { return }
         isSettingsWindowOpen = true
-        Task { await refresh() }
+        settingsVisible = true
+        polling?.request(visibleWork)
+    }
+
+    func settingsWindowDidMinimize() {
+        settingsVisible = false
     }
 
     func settingsWindowDidClose() {
         isSettingsWindowOpen = false
+        settingsVisible = false
+        settingsPane = nil
+    }
+
+    func setMainPane(_ pane: Pane?) {
+        guard pane != mainPane else { return }
+        mainPane = pane
+        guard isWindowVisible, polling != nil else { return }
+        updateVisibleLabels()
+        publishOverview()
+        refreshPane(pane)
+    }
+
+    func setSettingsPane(_ pane: Pane) {
+        guard pane != settingsPane else { return }
+        settingsPane = pane
+        if settingsVisible { refreshPane(pane) }
+    }
+
+    private func refreshPane(_ pane: Pane?) {
+        switch pane {
+        case .activity: polling?.request([.feed])
+        case .network: polling?.request([.network])
+        default: break
+        }
+    }
+
+    private func isVisible(_ pane: Pane) -> Bool {
+        (isWindowVisible && mainPane == pane) || (settingsVisible && settingsPane == pane)
+    }
+
+    private var visibleWork: Set<PollingPolicy.Work> {
+        var work: Set<PollingPolicy.Work> = []
+        if isVisible(.activity) { work.insert(.feed) }
+        if isVisible(.network) { work.insert(.network) }
+        return work
     }
 
     /// The menu bar panel opened: poll at the foreground pace and refresh at once.
     func menuPanelDidAppear() {
         // Snapshot models never start polling. Their sample rates must stay independent of the sampler and helper.
-        guard pollingTask != nil, !isMenuPanelVisible else { return }
+        guard polling != nil, !isMenuPanelVisible else { return }
         isMenuPanelVisible = true
-        publishThroughput(includeHistory: false)
-        Task { await refresh() }
+        updateMenuPanel()
+        polling?.request([.network])
     }
 
     func menuPanelDidDisappear() {
@@ -265,22 +312,26 @@ final class AppModel {
 
     private var pollingContext: PollingPolicy.Context {
         PollingPolicy.Context(
-            windowVisible: isWindowVisible || isSettingsWindowOpen,
+            windowVisible: isWindowVisible || settingsVisible,
             menuPanelVisible: isMenuPanelVisible,
-            sessionActive: status.runState == .running || status.runState.isTransitional,
-            menuBarShowsSpeed: UserDefaults.standard.object(forKey: PreferenceKey.menuBarShowsSpeed) as? Bool
-                ?? true)
+            sessionActive: runState == .running || runState.isTransitional,
+            menuBarShowsSpeed: menuBarShowsSpeed,
+            activityVisible: isVisible(.activity),
+            changingSession: runState.isTransitional || isStartingSession || isStoppingSession,
+            installingHelper: isInstallingHelper,
+            waitingForAddress: isApplyingDHCP || assessment(for: status) == .waitingForAddress)
     }
 
-    /// The polling interval to use right now (see `PollingPolicy`).
-    private var pollDelay: Duration {
-        PollingPolicy.interval(pollingContext)
+    private var menuBarShowsSpeed: Bool {
+        UserDefaults.standard.object(forKey: PreferenceKey.menuBarShowsSpeed) as? Bool ?? true
     }
 
-    /// Whether `work` should run in this poll; records the run when it is due.
-    private func claimPollWork(_ work: PollingPolicy.Work) -> Bool {
+    private func claimPollWork(_ work: PollingPolicy.Work, forced: Bool, context: PollingPolicy.Context) -> Bool {
         let now = ProcessInfo.processInfo.systemUptime
-        guard PollingPolicy.isDue(work, lastRun: lastPollWork[work], now: now, pollingContext) else { return false }
+        guard forced || PollingPolicy.isDue(work, lastRun: lastPollWork[work], now: now,
+                                            context, timing: timing) else {
+            return false
+        }
         lastPollWork[work] = now
         return true
     }
@@ -334,52 +385,78 @@ final class AppModel {
         return true
     }
 
-    private func refresh() async {
-        // The version check also detects a restarted or replaced daemon. While the daemon is unavailable it runs
-        // every poll; while it is available it follows the background spacing.
-        if !helperAvailability.isAvailable || claimPollWork(.helperVersion) {
-            guard await checkHelperVersion() else { return }
+    private func refresh(forcing forced: Set<PollingPolicy.Work>) async {
+        statusReadSucceeded = false
+        let reconnecting = !helperAvailability.isAvailable
+        if claimPollWork(.helperVersion, forced: reconnecting || forced.contains(.helperVersion),
+                         context: pollingContext) {
+            guard await checkHelperVersion() else {
+                lastPollWork[.helperVersion] = nil
+                return
+            }
         }
 
         if environment == nil {
             environment = try? await client.environment()
         }
 
-        let wasActive = (status.runState == .running || status.runState == .starting)
-        if let fresh = try? await client.sessionStatus() {
-            apply(status: fresh)
+        let previous = status
+        let fresh: SessionStatus
+        do {
+            fresh = try await client.sessionStatus()
+        } catch {
+            // A lost connection must be probed again before any more version-dependent calls.
+            lastPollWork[.helperVersion] = nil
+            languageSyncedDaemon = nil
+            if forced.contains(.devices) { alertMessage = error.localizedDescription }
+            return
         }
-        if claimPollWork(.feed), let feed = try? await client.drainFeed() {
+        statusReadSucceeded = true
+        let phaseChanged = previous.runState != fresh.runState
+        let interfaceChanged = previous.systemInterface != fresh.systemInterface
+        if interfaceChanged || fresh.systemInterface.isEmpty {
+            if networkState != .empty { networkState = .empty }
+            lastPollWork[.network] = nil
+        }
+        apply(status: fresh)
+
+        let context = pollingContext
+        if claimPollWork(.feed, forced: forced.contains(.feed) || phaseChanged, context: context),
+           let feed = try? await client.drainFeed() {
             apply(feed: feed)
         }
 
-        // The device list is refreshed only when no session runs: a running session holds the device exclusively.
-        //
-        // It is also refreshed more slowly than status. Enumeration reads USB string descriptors, which needs
-        // libusb_open to really open the device; at the 500 ms status pace that would open and close the user's
-        // device twice a second, which is wasteful and may disturb it.
-        //
-        // Exception: when an active session just ended (e.g. the device was unplugged), refresh at once so the
-        // list is not stale.
-        let sessionJustEnded = wasActive && (status.runState != .running && status.runState != .starting)
-
-        if status.runState != .running, (sessionJustEnded || shouldRefreshDevices()) {
-            if let fresh = try? await client.listDevices() {
-                devices = fresh
-                // If the selected device was unplugged, drop the selection; otherwise "Start" would look for a device
-                // at a nonexistent bus address.
-                if let selected = selectedDeviceID,
-                   !devices.contains(where: { $0.id == selected }) {
+        // Opening USB string descriptors during a handshake interferes with the control endpoint.
+        let ended = (previous.runState == .running || previous.runState.isTransitional) && !context.sessionActive
+        let enumerateNow = forced.contains(.devices) || ended
+        if !context.sessionActive, !isStoppingSession, (!isStartingSession || enumerateNow),
+           claimPollWork(.devices, forced: enumerateNow, context: context) {
+            let listed = try? await client.listDevices()
+            if let freshDevices = listed ?? (forced.contains(.devices) ? [] : nil) {
+                if devices != freshDevices { devices = freshDevices }
+                if let selected = selectedDeviceID, !devices.contains(where: { $0.id == selected }) {
                     selectedDeviceID = nil
                 }
             }
         }
 
-        if status.systemInterface.isEmpty {
-            networkState = .empty
-        } else if claimPollWork(.network) {
-            networkState = (try? await client.queryNetwork(interface: status.systemInterface))
-                ?? .empty
+        let readNetwork = forced.contains(.network) || reconnecting || phaseChanged
+            || previous.linkUp != fresh.linkUp
+        if !fresh.systemInterface.isEmpty,
+           claimPollWork(.network, forced: readNetwork, context: context) {
+            // A configuration write can finish during this read. Its forced readback owns the new state.
+            let revision = networkRevision
+            let current: NetworkState
+            do {
+                current = try await client.queryNetwork(interface: fresh.systemInterface)
+            } catch {
+                lastPollWork[.network] = nil
+                current = .empty
+            }
+            if revision == networkRevision, networkState != current {
+                networkState = current
+                updateVisibleLabels()
+            }
         }
 
         restartHelperAfterUpdateIfNeeded()
@@ -407,14 +484,11 @@ final class AppModel {
         }
     }
 
-
     private func apply(status fresh: SessionStatus) {
         status = fresh
         sampler.record(fresh, at: Date())
-        updateMenuBar(showsSpeed: pollingContext.menuBarShowsSpeed)
-        if isWindowVisible || isMenuPanelVisible {
-            publishThroughput(includeHistory: isWindowVisible)
-        }
+        updateMenuBar(showsSpeed: menuBarShowsSpeed)
+        publishOverview()
 
         if fresh.runState == .failed, !fresh.fatalMessage.isEmpty {
             lastFailure = SessionFailure(message: fresh.fatalMessage)
@@ -434,6 +508,31 @@ final class AppModel {
             autoConfigureNote = nil
             appliedNetworkConfiguration = nil
         }
+        updateVisibleLabels()
+    }
+
+    private func updateVisibleLabels() {
+        if isMenuPanelVisible { updateMenuPanel() }
+        if isWindowVisible, interfaceStyle == .full, helperAvailability.isAvailable {
+            updateSidebar(sample: sampler.latest)
+        }
+    }
+
+    private func updateSidebar(sample: ThroughputSample) {
+        let label = label(for: status)
+        if sidebarLabel != label { sidebarLabel = label }
+        guard runState == .running else { return }
+        let text = "↓ \(Format.bitrate(sample.receiveBitsPerSecond))  "
+            + "↑ \(Format.bitrate(sample.transmitBitsPerSecond))"
+        if sidebarRates != text { sidebarRates = text }
+    }
+
+    private func updateMenuPanel(sample: ThroughputSample? = nil) {
+        let rates = sample ?? sampler.latest
+        menuPanel.update(label: label(for: status), duration: connectedDuration, interface: systemInterface,
+                         address: networkState.hasAddress ? networkState.address : nil,
+                         receive: rates.receiveBitsPerSecond, transmit: rates.transmitBitsPerSecond,
+                         format: Format.bitrate)
     }
 
     func updateMenuBar(showsSpeed: Bool) {
@@ -442,9 +541,11 @@ final class AppModel {
                        transmit: sampler.latest.transmitBitsPerSecond)
     }
 
-    private func publishThroughput(includeHistory: Bool) {
+    private func publishOverview() {
+        guard isWindowVisible, mainPane == .overview else { return }
+        if overviewStatus != status { overviewStatus = status }
         if throughput.id != sampler.latest.id { throughput = sampler.latest }
-        if includeHistory, throughputHistory.last?.id != sampler.lastSampleID {
+        if throughputHistory.last?.id != sampler.lastSampleID {
             throughputHistory = sampler.history
         }
     }
@@ -456,7 +557,7 @@ final class AppModel {
                 logs.removeFirst(logs.count - Self.logCapacity)
             }
         }
-        droppedLogCount += feed.droppedLogs
+        if feed.droppedLogs > 0 { droppedLogCount += feed.droppedLogs }
     }
 
     // MARK: - Actions
@@ -470,7 +571,9 @@ final class AppModel {
     ///
     /// Re-judged from evidence on every poll and never stored per device, so a phone that is merely slow is not
     /// remembered as "local" (LinkAssessment).
-    var linkAssessment: LinkAssessment {
+    var linkAssessment: LinkAssessment { assessment(for: overviewStatus) }
+
+    private func assessment(for status: SessionStatus) -> LinkAssessment {
         LinkAssessment.assess(isRunning: status.runState == .running,
                               connectedFor: connectedDuration ?? 0,
                               mode: networkConfiguration.mode,
@@ -480,8 +583,10 @@ final class AppModel {
 
     /// The status line shown in the window and the menu bar. A running link to a local device reads
     /// "Connected · local device" rather than suggesting internet.
-    var statusLabel: String {
-        if status.runState == .running, status.linkUp, linkAssessment.isLocalOnly {
+    var statusLabel: String { label(for: overviewStatus) }
+
+    private func label(for status: SessionStatus) -> String {
+        if status.runState == .running, status.linkUp, assessment(for: status).isLocalOnly {
             return L(.statusConnectedLocal)
         }
         return Design.statusLabel(for: status)
@@ -506,7 +611,7 @@ final class AppModel {
 
     /// The form was edited after it was applied: the running session still uses the earlier settings.
     var hasPendingNetworkChanges: Bool {
-        guard status.runState == .running, let applied = appliedNetworkConfiguration else { return false }
+        guard runState == .running, let applied = appliedNetworkConfiguration else { return false }
         return applied != networkConfiguration
     }
 
@@ -528,11 +633,9 @@ final class AppModel {
         isBusy = true
         defer { isBusy = false }
         let applied = await authorized { [self] authorization in
-            try await client.applyNetwork(authorization: authorization, interface: interface,
-                                          configuration: configuration)
-            networkState = (try? await client.queryNetwork(interface: interface)) ?? .empty
+            try await applyNetwork(authorization, interface: interface, configuration: configuration)
         }
-        if applied {
+        if applied, runState == .running, systemInterface == interface {
             sessionOnlyAddress = address
             autoConfigureNote = nil
             appliedNetworkConfiguration = nil
@@ -557,7 +660,7 @@ final class AppModel {
     ///
     /// Folding comes after filtering: two identical INFO entries in the raw stream may have a trace entry
     /// between them, while the adjacent repeats the user sees at the chosen level should merge.
-    /// Recomputed in O(n) with n <= 2000, which is cheap at a 500 ms refresh.
+    /// The log capacity bounds this pass to 2000 entries.
     var filteredLogs: [CollapsedLogEntry] {
         var collapsed: [CollapsedLogEntry] = []
         for entry in logs where entry.level >= logLevelFilter {
@@ -585,6 +688,7 @@ final class AppModel {
         // Enumerate again first: turning USB tethering on makes Android re-enumerate with a new bus address, and
         // the list may be up to one refresh period old.
         await refreshDevices()
+        guard statusReadSucceeded, runState != .running, !runState.isTransitional else { return }
 
         var configuration = SessionConfiguration(mtu: requestedMTU,
                                                  adoptDeviceMAC: adoptDeviceMAC)
@@ -600,10 +704,11 @@ final class AppModel {
 
         let started = await authorized { [self] authorization in
             sampler = ThroughputSampler()
-            publishThroughput(includeHistory: true)
+            publishOverview()
             try await client.startSession(authorization: authorization,
                                           configuration: configuration)
         }
+        await polling?.request([.feed, .network]).value
         if started, UserDefaults.standard.object(forKey: Self.autoConfigureNetworkKey) as? Bool
             ?? true {
             await configureNetworkAfterConnect()
@@ -625,26 +730,17 @@ final class AppModel {
 
         // The session reaches running (and names its interface) only after the RNDIS handshake and feth creation;
         // poll for that, bounded.
-        var interface = ""
-        for _ in 0..<60 {
-            guard let fresh = try? await client.sessionStatus() else { return }
-            if fresh.runState == .failed || fresh.runState == .stopped {
-                // The daemon reports a failure once and then drops the session, so this read may be the only one that
-                // carries the reason.
-                apply(status: fresh)
-                return
-            }
-            if fresh.runState == .running, !fresh.systemInterface.isEmpty {
-                interface = fresh.systemInterface
-                break
-            }
-            try? await Task.sleep(for: .milliseconds(250))
+        guard let polling else { return }
+        let deadline = ContinuousClock.now + .seconds(15)
+        while ContinuousClock.now < deadline {
+            guard statusReadSucceeded, runState == .starting || runState == .running else { return }
+            if runState == .running, !status.systemInterface.isEmpty { break }
+            await polling.waitForNextPoll()
         }
-        guard !interface.isEmpty else { return }
+        let interface = status.systemInterface
+        guard statusReadSucceeded, runState == .running, !interface.isEmpty else { return }
 
-        if let current = try? await client.queryNetwork(interface: interface),
-           current.hasAddress {
-            networkState = current
+        if networkState.hasAddress {
             appliedNetworkConfiguration = networkConfiguration
             return
         }
@@ -652,17 +748,17 @@ final class AppModel {
         let configuration = networkConfiguration
         await authorized { [self] authorization in
             do {
-                try await client.applyNetwork(authorization: authorization, interface: interface,
-                                              configuration: configuration)
+                try await applyNetwork(authorization, interface: interface, configuration: configuration)
             } catch let failure as HelperClient.Failure where failure.isAuthorizationProblem {
                 throw failure  // let `authorized` re-prompt
             } catch {
                 // No alert: a device without a DHCP server or router is a normal local link, not a failure. The live
                 // link assessment explains it and offers what to do next.
+                guard runState == .running, systemInterface == interface else { return }
                 autoConfigureNote = error.localizedDescription
             }
+            guard runState == .running, systemInterface == interface else { return }
             appliedNetworkConfiguration = configuration
-            networkState = (try? await client.queryNetwork(interface: interface)) ?? .empty
         }
     }
 
@@ -687,6 +783,7 @@ final class AppModel {
     func setInterfaceStyle(_ style: InterfaceStyle) {
         interfaceStylePreference.style = style
         interfaceStyle = style
+        updateVisibleLabels()
         dismissInterfaceStyleAnnouncement()
     }
 
@@ -775,8 +872,31 @@ final class AppModel {
         defer { isBusy = false }
 
         await authorized { [self] authorization in
+            isStoppingSession = true
+            defer { isStoppingSession = false }
+            polling?.request()
             try await client.stopSession(authorization: authorization)
         }
+        await polling?.request([.feed, .devices]).value
+    }
+
+    /// Retrying DHCP on a long-lived session also needs fast readback, even after the initial grace period.
+    private func applyNetwork(_ authorization: Data, interface: String,
+                              configuration: NetworkConfiguration) async throws {
+        isApplyingDHCP = configuration.mode == .dhcp
+        if isApplyingDHCP { polling?.request() }
+        let result: Result<Void, Error>
+        do {
+            try await client.applyNetwork(authorization: authorization, interface: interface,
+                                          configuration: configuration)
+            result = .success(())
+        } catch {
+            result = .failure(error)
+        }
+        isApplyingDHCP = false
+        networkRevision &+= 1
+        await polling?.request([.network]).value
+        try result.get()
     }
 
     /// Applies the network configuration.
@@ -798,12 +918,9 @@ final class AppModel {
         // A copy: the form stays editable while the apply runs.
         let configuration = networkConfiguration
         let applied = await authorized { [self] authorization in
-            try await client.applyNetwork(authorization: authorization, interface: interface,
-                                          configuration: configuration)
-            // Read back once so the UI shows the address actually in effect without waiting for the next poll.
-            networkState = (try? await client.queryNetwork(interface: interface)) ?? .empty
+            try await applyNetwork(authorization, interface: interface, configuration: configuration)
         }
-        if applied {
+        if applied, runState == .running, systemInterface == interface {
             appliedNetworkConfiguration = configuration
             // The saved settings replaced whatever was applied for this session only.
             sessionOnlyAddress = nil
@@ -824,9 +941,7 @@ final class AppModel {
         defer { isBusy = false }
 
         let cleared = await authorized { [self] authorization in
-            try await client.applyNetwork(authorization: authorization, interface: interface,
-                                          configuration: NetworkConfiguration(mode: .none))
-            networkState = (try? await client.queryNetwork(interface: interface)) ?? .empty
+            try await applyNetwork(authorization, interface: interface, configuration: NetworkConfiguration(mode: .none))
         }
         if cleared {
             appliedNetworkConfiguration = nil
@@ -839,21 +954,7 @@ final class AppModel {
     ///
     /// Not throttled: the user clicking the button wants to see results immediately.
     func refreshDevices() async {
-        lastDeviceRefresh = .now
-        devices = (try? await client.listDevices()) ?? []
-        if let selected = selectedDeviceID, !devices.contains(where: { $0.id == selected }) {
-            selectedDeviceID = nil
-        }
-    }
-
-    /// Whether enough time has passed since the last enumeration. Also records this one.
-    private func shouldRefreshDevices() -> Bool {
-        let now = ContinuousClock.now
-        if let last = lastDeviceRefresh, now - last < Self.deviceRefreshInterval {
-            return false
-        }
-        lastDeviceRefresh = now
-        return true
+        await polling?.request([.devices]).value
     }
 
     func clearLogs() {
@@ -868,8 +969,7 @@ final class AppModel {
     /// where reading Info.plist would fail.
     ///
     /// Cached in a `static let` because it is burned into the dylib at compile time and never changes while the
-    /// process lives, unlike the hint strings that follow the language. The regex extraction also runs once,
-    /// since this check hangs on the 500 ms polling.
+    /// process lives, unlike the hint strings that follow the language.
     private static let bundledVersion =
         HelperConstants.semanticVersion(of: TetherKitNextLibrary.versionInfo.version)
 
@@ -906,9 +1006,12 @@ final class AppModel {
         let restarting = helperAvailability.isAvailable
             || HelperInstaller.status == .enabled
         isRestartingHelper = restarting
-        defer { isRestartingHelper = false }
-        // The (re)started daemon begins in its default language; resend on next contact.
-        languageSyncedDaemon = nil
+        isInstallingHelper = true
+        polling?.request([.helperVersion])
+        defer {
+            isRestartingHelper = false
+            isInstallingHelper = false
+        }
         do {
             if restarting {
                 try await HelperInstaller.reregister()
@@ -917,26 +1020,30 @@ final class AppModel {
             }
         } catch {
             isRestartingHelper = false
-            await refresh()
+            await polling?.request([.helperVersion]).value
             alertMessage = error.localizedDescription
             return
         }
 
+        // A probe during re-registration may still have reached the old daemon.
+        languageSyncedDaemon = nil
         helperNeedsApproval = HelperInstaller.needsApproval
         if helperNeedsApproval {
             isRestartingHelper = false
-            await refresh()
+            await polling?.request([.helperVersion]).value
             HelperInstaller.openApprovalSettings()
             return
         }
         // launchd starts the daemon on the first connection; give it time.
-        for _ in 0..<20 {
-            await refresh()
-            if helperAvailability.isAvailable, helperVersionMismatch == nil { return }
-            try? await Task.sleep(for: .milliseconds(500))
+        guard let polling else { return }
+        await polling.request([.helperVersion]).value
+        let deadline = ContinuousClock.now + .seconds(10)
+        while ContinuousClock.now < deadline {
+            if statusReadSucceeded, helperAvailability.isAvailable, helperVersionMismatch == nil { return }
+            await polling.waitForNextPoll()
         }
         isRestartingHelper = false
-        await refresh()
+        await polling.request([.helperVersion]).value
     }
 
     /// Unregisters the daemon. launchd sends it SIGTERM, which stops a running session and destroys the virtual
@@ -963,7 +1070,7 @@ final class AppModel {
         UserPresence.reset()
         helperNeedsApproval = false
         commandLineToolState = .current
-        await refresh()
+        await polling?.request([.helperVersion]).value
     }
 
     /// Opens System Settings › Login Items (approval card button).
@@ -1112,6 +1219,7 @@ extension AppModel {
         devices = state.devices
         selectedDeviceID = state.selectedDeviceID
         status = state.status
+        overviewStatus = state.status
         networkState = state.network
         lastFailure = state.failureMessage.map(SessionFailure.init(message:))
         autoConnectEnabled = state.autoConnectEnabled
@@ -1139,6 +1247,8 @@ extension AppModel {
             }
             throughput = throughputHistory.last ?? .zero
         }
+        updateSidebar(sample: throughput)
+        updateMenuPanel(sample: throughput)
     }
 }
 #endif

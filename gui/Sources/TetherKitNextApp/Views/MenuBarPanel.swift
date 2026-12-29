@@ -37,15 +37,15 @@ struct MenuBarPanel: View {
     var model: AppModel
     @Environment(\.dismiss) private var dismiss
 
-    private var status: SessionStatus { model.status }
+    private var display: MenuBarPanelDisplay { model.menuPanel }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Design.Spacing.small) {
             header
 
-            if status.runState == .running {
+            if model.runState == .running {
                 runningDetails
-            } else if let failure = model.lastFailure, !status.runState.isTransitional {
+            } else if let failure = model.lastFailure, !model.runState.isTransitional {
                 FailureBanner(failure: failure, style: .menuBar) { model.dismissFailure() }
             } else {
                 idleHint
@@ -71,30 +71,22 @@ struct MenuBarPanel: View {
     private var header: some View {
         HStack(spacing: Design.Spacing.tight) {
             Circle()
-                .fill(Design.accent(for: status.runState))
+                .fill(Design.accent(for: model.runState))
                 .frame(width: 8, height: 8)
-            Text(model.statusLabel)
+            Text(display.label)
                 .font(.headline)
             Spacer()
-            if let duration = model.connectedDuration {
-                Text(Format.duration(duration))
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-            }
+            PanelDuration(display: display)
         }
     }
 
     @ViewBuilder
     private var runningDetails: some View {
-        speedRow(symbol: "arrow.down", caption: L(.downstreamShort),
-                 bitsPerSecond: model.throughput.receiveBitsPerSecond)
-        speedRow(symbol: "arrow.up", caption: L(.upstreamShort),
-                 bitsPerSecond: model.throughput.transmitBitsPerSecond)
+        PanelSpeedRow(display: display, download: true)
+        PanelSpeedRow(display: display, download: false)
 
-        if !status.systemInterface.isEmpty {
-            Text("\(status.systemInterface) · "
-                 + (model.networkState.hasAddress ? model.networkState.address
-                                                  : L(.noIPConfigured)))
+        if !display.interface.isEmpty {
+            Text("\(display.interface) · " + (display.address ?? L(.noIPConfigured)))
                 .font(.system(.caption, design: .monospaced))
                 .foregroundStyle(.secondary)
         }
@@ -134,7 +126,7 @@ struct MenuBarPanel: View {
                 .controlSize(.small)
             }
 
-            if status.runState == .running {
+            if model.runState == .running {
                 // The session belongs to the helper, and quitting the app does not affect it. Say so, or users would
                 // think "quit = disconnect" and not dare to click.
                 Text(L(.quitTooltip))
@@ -162,18 +154,35 @@ struct MenuBarPanel: View {
         .help(L(.languageLabel))
         .accessibilityLabel(L(.languageMenuTitle))
     }
+}
 
-    private func speedRow(symbol: String, caption: String, bitsPerSecond: Double) -> some View {
+private struct PanelDuration: View {
+    let display: MenuBarPanelDisplay
+
+    var body: some View {
+        if let seconds = display.seconds {
+            Text(Format.duration(TimeInterval(seconds)))
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+        }
+    }
+}
+
+private struct PanelSpeedRow: View {
+    let display: MenuBarPanelDisplay
+    let download: Bool
+
+    var body: some View {
         HStack(spacing: Design.Spacing.small) {
-            Image(systemName: symbol)
+            Image(systemName: download ? "arrow.down" : "arrow.up")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .frame(width: 14)
-            Text(caption)
+            Text(L(download ? .downstreamShort : .upstreamShort))
                 .font(.callout)
                 .foregroundStyle(.secondary)
             Spacer()
-            Text(Format.bitrate(bitsPerSecond))
+            Text(download ? display.download : display.upload)
                 .font(.callout.monospacedDigit())
         }
     }

@@ -32,7 +32,7 @@ struct SimpleView: View {
     static let minimumContentHeight: CGFloat = 400
     private static let panelMinimumHeight: CGFloat = 148
 
-    private var runState: RunState { model.status.runState }
+    private var runState: RunState { model.overviewStatus.runState }
     private var isRunning: Bool { runState == .running }
 
     var body: some View {
@@ -107,7 +107,7 @@ struct SimpleView: View {
     /// a fallback, with the vendor put back in front.
     private var connectedDeviceName: String {
         if let name = model.selectedDevice?.displayName, !name.isEmpty { return name }
-        let combined = [model.status.vendorDescription, model.status.deviceDescription]
+        let combined = [model.overviewStatus.vendorDescription, model.overviewStatus.deviceDescription]
             .filter { !$0.isEmpty }
             .joined(separator: " ")
         return combined.isEmpty ? L(.usbDeviceSectionTitle) : combined
@@ -178,7 +178,7 @@ struct SimpleView: View {
             if let failure = model.lastFailure, !isRunning, !runState.isTransitional {
                 FailureBanner(failure: failure, style: .centered) { model.dismissFailure() }
             } else {
-                Label(panelTitle, systemImage: Design.statusSymbol(for: model.status))
+                Label(panelTitle, systemImage: Design.statusSymbol(for: model.overviewStatus))
                     .font(.title3.weight(.semibold))
                     .accessibilityElement(children: .combine)
 
@@ -285,7 +285,7 @@ private struct PowerButton: View {
     /// `.starting` (`isStartingSession`); other busy work (restarting the
     /// background component, applying the network setup) keeps the normal label.
     private var workingLabel: L10nKey? {
-        switch model.status.runState {
+        switch model.overviewStatus.runState {
         case .stopping: return .powerDisconnecting
         case .starting: return .powerConnecting
         case .running: return nil
@@ -294,7 +294,7 @@ private struct PowerButton: View {
     }
 
     var body: some View {
-        let state = model.status.runState
+        let state = model.overviewStatus.runState
         let isRunning = state == .running
         let working = workingLabel
         let isWorking = working != nil

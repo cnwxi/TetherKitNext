@@ -20,7 +20,7 @@ struct LinkKindCard: View {
         content
             // The card view outlives sessions; an address typed for one device must not be
             // applied to the next one with a stray Return.
-            .onChange(of: model.status.runState) { _, state in
+            .onChange(of: model.overviewStatus.runState) { _, state in
                 if state != .running { addressInput = "" }
             }
     }
