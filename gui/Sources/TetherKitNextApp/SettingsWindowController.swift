@@ -30,7 +30,8 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         }
         let controller = current ?? SettingsWindowController(model: model)
         current = controller
-        controller.present()
+        controller.model.settingsWindowDidOpen()
+        controller.window.presentAppWindow()
     }
 
     private init(model: AppModel) {
@@ -52,20 +53,6 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         window.setFrameAutosaveName(Self.autosaveName)
         super.init()
         window.delegate = self
-    }
-
-    private func present() {
-        model.settingsWindowDidOpen()
-        // In menu-bar-only mode the app has no Dock icon; a window brings it back (AppDelegate does the same on the
-        // window notifications, this only avoids a flash of the window behind other apps).
-        if NSApp.activationPolicy() != .regular {
-            NSApp.setActivationPolicy(.regular)
-        }
-        if window.isMiniaturized {
-            window.deminiaturize(nil)
-        }
-        window.makeKeyAndOrderFront(nil)
-        NSApp.activate()
     }
 
     func windowDidMiniaturize(_ notification: Notification) {

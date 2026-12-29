@@ -1,5 +1,4 @@
 import SwiftUI
-import TetherKitNextUIModel
 import TetherKitNextIPC
 
 /// The design language of the UI.
@@ -75,11 +74,6 @@ enum Design {
         case .stopped: return L(.statusStopped)
         case .failed: return L(.statusFailed)
         }
-    }
-
-    /// The SF Symbol inside the status ring.
-    static func statusSymbol(for status: SessionStatus) -> String {
-        MenuBarDisplay.symbol(for: status)
     }
 
     static func logColor(for level: LogLevel) -> Color {
@@ -296,13 +290,13 @@ enum Format {
     /// Bits rather than bytes: the industry convention for network throughput is bits, matching the figures on
     /// routers and from carriers.
     static func bitrate(_ bitsPerSecond: Double) -> String {
-        let units: [(threshold: Double, suffix: String, divisor: Double)] = [
-            (1_000_000_000, "Gbps", 1_000_000_000),
-            (1_000_000, "Mbps", 1_000_000),
-            (1_000, "kbps", 1_000),
+        let units: [(scale: Double, suffix: String)] = [
+            (1_000_000_000, "Gbps"),
+            (1_000_000, "Mbps"),
+            (1_000, "kbps"),
         ]
-        for unit in units where bitsPerSecond >= unit.threshold {
-            return String(format: "%.1f %@", bitsPerSecond / unit.divisor, unit.suffix)
+        for unit in units where bitsPerSecond >= unit.scale {
+            return String(format: "%.1f %@", bitsPerSecond / unit.scale, unit.suffix)
         }
         return String(format: "%.0f bps", max(0, bitsPerSecond))
     }
@@ -330,9 +324,7 @@ enum Format {
             : String(format: "%.0f", max(0, value))
     }
 
-    // DateFormatter is not Sendable, but formatting with a fixed format on an unmutated instance is thread-safe
-    // on every supported macOS.
-    nonisolated(unsafe) private static let timeFormatter: DateFormatter = {
+    private static let timeFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.dateFormat = "HH:mm:ss.SSS"
         return formatter

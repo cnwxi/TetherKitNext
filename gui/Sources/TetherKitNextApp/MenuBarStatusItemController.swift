@@ -1,15 +1,14 @@
 import AppKit
 import Observation
 import SwiftUI
-import TetherKitNextUIModel
 
 @MainActor
 final class MenuBarStatusItemController: NSObject, NSWindowDelegate {
+    private static let appName = "TetherKitNext"
     private let model: AppModel
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private var panel: StatusPanel?
-    private var symbol = ""
-    private var speedText: String?
+    private var displayedSymbol: String?
 
     init(model: AppModel) {
         self.model = model
@@ -17,8 +16,8 @@ final class MenuBarStatusItemController: NSObject, NSWindowDelegate {
         if let button = item.button {
             configureInteraction(button)
             button.imagePosition = .imageLeading
-            button.toolTip = "TetherKitNext"
-            button.setAccessibilityLabel("TetherKitNext")
+            button.toolTip = Self.appName
+            button.setAccessibilityLabel(Self.appName)
         }
         refreshAndObserve()
     }
@@ -59,8 +58,8 @@ final class MenuBarStatusItemController: NSObject, NSWindowDelegate {
         self.panel = panel
 
         model.menuPanelDidAppear()
-        let content = MenuBarPanel(model: model, dismiss: { [weak panel] in panel?.close() })
-        let host = NSHostingView(rootView: StatusPanelContent(content: content))
+        let content = MenuBarPanel(model: model) { [weak panel] in panel?.close() }
+        let host = NSHostingView(rootView: content.panelSurface)
         panel.contentView = host
         panel.setContentSize(host.fittingSize)
         let x = min(max(anchor.frame.minX, screen.frame.minX),
@@ -87,23 +86,17 @@ final class MenuBarStatusItemController: NSObject, NSWindowDelegate {
     }
 
     private func refreshAndObserve() {
-        withObservationTracking {
-            _ = model.menuBar.symbol
-            _ = model.menuBar.speedText
+        let (symbol, title) = withObservationTracking {
+            (model.menuBar.symbol, model.menuBar.speedText ?? "")
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in self?.refreshAndObserve() }
         }
         guard let button = item.button else { return }
-        let nextSymbol = model.menuBar.symbol
-        if symbol != nextSymbol {
-            symbol = nextSymbol
-            button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "TetherKitNext")
+        if displayedSymbol != symbol {
+            displayedSymbol = symbol
+            button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: Self.appName)
         }
-        let nextSpeedText = model.menuBar.speedText
-        if speedText != nextSpeedText {
-            speedText = nextSpeedText
-            button.title = nextSpeedText ?? ""
-        }
+        if button.title != title { button.title = title }
     }
 }
 
@@ -129,17 +122,15 @@ private final class StatusPanel: NSPanel {
     }
 }
 
-private struct StatusPanelContent: View {
-    let content: MenuBarPanel
-
-    var body: some View {
+private extension MenuBarPanel {
+    @ViewBuilder var panelSurface: some View {
         // The window shadow follows the rendered alpha, including any glass outside the corners.
         if #available(macOS 26, *) {
             let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
-            content.glassEffect(.regular, in: shape).clipShape(shape)
+            self.glassEffect(.regular, in: shape).clipShape(shape)
         } else {
             let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
-            content.background(.regularMaterial, in: shape).clipShape(shape)
+            self.background(.regularMaterial, in: shape).clipShape(shape)
         }
     }
 }

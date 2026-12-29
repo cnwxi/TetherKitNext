@@ -67,10 +67,7 @@ struct LinkKindCard: View {
                         Button(L(.linkUseAddress)) { useAddress(fallback: suggestion) }
                             .disabled(model.isBusy || (trimmedInput.isEmpty && suggestion == nil))
                         Spacer()
-                        Button(L(.linkRetryAutomatic)) {
-                            Task { await model.retrySavedNetworkConfiguration() }
-                        }
-                        .disabled(model.isBusy)
+                        retryButton
                     }
                     detail(L(.linkNoAddressPhoneHint))
                     routeAllNote
@@ -89,7 +86,14 @@ struct LinkKindCard: View {
     private func useAddress(fallback: String?) {
         let address = trimmedInput.isEmpty ? (fallback ?? "") : trimmedInput
         guard !address.isEmpty else { return }
-        Task { await model.useSessionOnlyAddress(address) }
+        Task { await model.applyNetworkConfiguration(sessionOnlyAddress: address) }
+    }
+
+    private var retryButton: some View {
+        Button(L(.linkRetryAutomatic)) {
+            Task { await model.applyNetworkConfiguration() }
+        }
+        .disabled(model.isBusy)
     }
 
     private func explanation(_ text: String) -> some View {
@@ -142,10 +146,7 @@ struct LinkKindCard: View {
             HStack {
                 detail(L(.linkSessionOnlyNote))
                 Spacer()
-                Button(L(.linkRetryAutomatic)) {
-                    Task { await model.retrySavedNetworkConfiguration() }
-                }
-                .disabled(model.isBusy)
+                retryButton
             }
         }
     }

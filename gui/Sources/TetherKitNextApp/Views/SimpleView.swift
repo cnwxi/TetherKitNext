@@ -178,7 +178,7 @@ struct SimpleView: View {
             if let failure = model.lastFailure, !isRunning, !runState.isTransitional {
                 FailureBanner(failure: failure, style: .centered) { model.dismissFailure() }
             } else {
-                Label(panelTitle, systemImage: Design.statusSymbol(for: model.overviewStatus))
+                Label(panelTitle, systemImage: MenuBarDisplay.symbol(for: model.overviewStatus))
                     .font(.title3.weight(.semibold))
                     .accessibilityElement(children: .combine)
 
@@ -223,7 +223,7 @@ struct SimpleView: View {
                 VStack(spacing: Design.Spacing.tight) {
                     hint(L(.simpleNoAddressHint))
                     Button(L(.simpleUseAddress, suggestion)) {
-                        Task { await model.useSessionOnlyAddress(suggestion) }
+                        Task { await model.applyNetworkConfiguration(sessionOnlyAddress: suggestion) }
                     }
                     .controlSize(.small)
                     .disabled(model.isBusy)

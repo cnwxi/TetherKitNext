@@ -257,6 +257,7 @@ Legend: `✅ Completed` `🚧 In Progress` `⬜ Not Started`
 | 47 | `perf(gui): avoid redundant menu bar updates while preserving throughput history` | ✅ | Independent icon and rate updates, 120-sample history across window closures, and UI model tests. See pitfall 52. |
 | 48 | `perf(gui): coordinate adaptive polling and isolate menu panel updates` | ✅ | Shared timer, immediate action refreshes, independent panel rows and chart publication only on visible dashboards. See pitfall 52. |
 | 49 | `perf(gui): update the menu bar through an AppKit status item` | ✅ | Independent image and title updates on `NSStatusItem`. A nonactivating `NSPanel` hosts the SwiftUI details and owns their visibility lifecycle. See pitfall 52. |
+| 50 | `refactor(gui): share display updates and simplify window and network actions` | ✅ | The panel and sidebar reuse formatted rates when both are visible. Main and settings windows share presentation logic. Temporary addresses and saved configurations share validation and authorization while keeping temporary settings out of preferences. |
 
 ### Current Status
 

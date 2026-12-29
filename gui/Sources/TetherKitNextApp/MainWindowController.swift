@@ -1,7 +1,17 @@
 import AppKit
 import SwiftUI
-import TetherKitNextIPC
-import TetherKitNextUIModel
+
+extension NSWindow {
+    /// Restore the Dock icon before showing a regular window so it doesn't flash behind other apps.
+    func presentAppWindow() {
+        if NSApp.activationPolicy() != .regular {
+            NSApp.setActivationPolicy(.regular)
+        }
+        if isMiniaturized { deminiaturize(nil) }
+        makeKeyAndOrderFront(nil)
+        NSApp.activate()
+    }
+}
 
 /// Owns the main window as a plain AppKit `NSWindow`.
 ///
@@ -134,14 +144,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     /// Finder reopen alike.
     func present() {
         model.mainWindowWillShow()
-        if NSApp.activationPolicy() != .regular {
-            NSApp.setActivationPolicy(.regular)
-        }
-        if window.isMiniaturized {
-            window.deminiaturize(nil)
-        }
-        window.makeKeyAndOrderFront(nil)
-        NSApp.activate()
+        window.presentAppWindow()
     }
 
     /// File ▸ Close (⌘W). A minimized main window is never key, so `NSApp.keyWindow?.performClose` alone would do

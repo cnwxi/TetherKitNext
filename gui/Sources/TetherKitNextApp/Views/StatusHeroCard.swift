@@ -125,7 +125,7 @@ private struct StatusRing: View {
                 .frame(width: 64, height: 64)
                 .rotationEffect(.degrees(isWorking ? rotation : -90))
 
-            Image(systemName: Design.statusSymbol(for: status))
+            Image(systemName: MenuBarDisplay.symbol(for: status))
                 .font(.system(size: 22, weight: .medium))
                 .foregroundStyle(accent)
                 .symbolRenderingMode(.hierarchical)

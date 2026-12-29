@@ -299,11 +299,10 @@ final class AppModel {
 
     /// The menu bar panel opened: poll at the foreground pace and refresh at once.
     func menuPanelDidAppear() {
-        // Snapshot models never start polling. Their sample rates must stay independent of the sampler and helper.
-        guard polling != nil, !isMenuPanelVisible else { return }
+        guard let polling, !isMenuPanelVisible else { return }
         isMenuPanelVisible = true
-        updateMenuPanel()
-        polling?.request([.network])
+        updateLabels(sample: sampler.latest, panel: true, sidebar: false)
+        polling.request([.network])
     }
 
     func menuPanelDidDisappear() {
@@ -512,27 +511,26 @@ final class AppModel {
     }
 
     private func updateVisibleLabels() {
-        if isMenuPanelVisible { updateMenuPanel() }
-        if isWindowVisible, interfaceStyle == .full, helperAvailability.isAvailable {
-            updateSidebar(sample: sampler.latest)
-        }
+        let sidebar = isWindowVisible && interfaceStyle == .full && helperAvailability.isAvailable
+        guard isMenuPanelVisible || sidebar else { return }
+        updateLabels(sample: sampler.latest, panel: isMenuPanelVisible, sidebar: sidebar)
     }
 
-    private func updateSidebar(sample: ThroughputSample) {
+    private func updateLabels(sample: ThroughputSample, panel: Bool, sidebar: Bool) {
         let label = label(for: status)
+        if panel {
+            menuPanel.update(label: label, duration: connectedDuration, interface: systemInterface,
+                             address: networkState.hasAddress ? networkState.address : nil,
+                             receive: sample.receiveBitsPerSecond, transmit: sample.transmitBitsPerSecond,
+                             format: Format.bitrate)
+        }
+        guard sidebar else { return }
         if sidebarLabel != label { sidebarLabel = label }
         guard runState == .running else { return }
-        let text = "↓ \(Format.bitrate(sample.receiveBitsPerSecond))  "
-            + "↑ \(Format.bitrate(sample.transmitBitsPerSecond))"
+        let down = panel ? menuPanel.download : Format.bitrate(sample.receiveBitsPerSecond)
+        let up = panel ? menuPanel.upload : Format.bitrate(sample.transmitBitsPerSecond)
+        let text = "↓ \(down)  ↑ \(up)"
         if sidebarRates != text { sidebarRates = text }
-    }
-
-    private func updateMenuPanel(sample: ThroughputSample? = nil) {
-        let rates = sample ?? sampler.latest
-        menuPanel.update(label: label(for: status), duration: connectedDuration, interface: systemInterface,
-                         address: networkState.hasAddress ? networkState.address : nil,
-                         receive: rates.receiveBitsPerSecond, transmit: rates.transmitBitsPerSecond,
-                         format: Format.bitrate)
     }
 
     func updateMenuBar(showsSpeed: Bool) {
@@ -613,40 +611,6 @@ final class AppModel {
     var hasPendingNetworkChanges: Bool {
         guard runState == .running, let applied = appliedNetworkConfiguration else { return false }
         return applied != networkConfiguration
-    }
-
-    /// Applies `address` (/24, no router, no DNS) to the interface for this session only, for devices with a
-    /// fixed address and no DHCP server.
-    func useSessionOnlyAddress(_ address: String) async {
-        guard !isBusy else { return }
-        let interface = status.systemInterface
-        guard !interface.isEmpty else {
-            alertMessage = L(.interfaceNotReadyYet)
-            return
-        }
-        let configuration = NetworkConfiguration(mode: .manual, address: address,
-                                                 netmask: "255.255.255.0")
-        if let message = NetworkValidator.validationMessage(for: configuration) {
-            alertMessage = message
-            return
-        }
-        isBusy = true
-        defer { isBusy = false }
-        let applied = await authorized { [self] authorization in
-            try await applyNetwork(authorization, interface: interface, configuration: configuration)
-        }
-        if applied, runState == .running, systemInterface == interface {
-            sessionOnlyAddress = address
-            autoConfigureNote = nil
-            appliedNetworkConfiguration = nil
-        }
-    }
-
-    /// Drops a session-only address and re-applies the saved settings (normally DHCP), e.g. when a slow device
-    /// finally starts its DHCP server. The apply itself clears the session-only address and the auto-configure
-    /// note, and only if it succeeds.
-    func retrySavedNetworkConfiguration() async {
-        await applyNetworkConfiguration()
     }
 
     var selectedDevice: DeviceDescriptor? {
@@ -899,15 +863,19 @@ final class AppModel {
         try result.get()
     }
 
-    /// Applies the network configuration.
-    func applyNetworkConfiguration() async {
+    /// A temporary local address needs its own /24 with no router or DNS from the saved configuration.
+    func applyNetworkConfiguration(sessionOnlyAddress address: String? = nil) async {
         guard !isBusy else { return }
         let interface = status.systemInterface
         guard !interface.isEmpty else {
             alertMessage = L(.interfaceNotReadyYet)
             return
         }
-        if let message = NetworkValidator.validationMessage(for: networkConfiguration) {
+        // Capture the settings before authorization because the form stays editable.
+        let configuration = address.map {
+            NetworkConfiguration(mode: .manual, address: $0, netmask: "255.255.255.0")
+        } ?? networkConfiguration
+        if let message = NetworkValidator.validationMessage(for: configuration) {
             alertMessage = message
             return
         }
@@ -915,15 +883,12 @@ final class AppModel {
         isBusy = true
         defer { isBusy = false }
 
-        // A copy: the form stays editable while the apply runs.
-        let configuration = networkConfiguration
         let applied = await authorized { [self] authorization in
             try await applyNetwork(authorization, interface: interface, configuration: configuration)
         }
         if applied, runState == .running, systemInterface == interface {
-            appliedNetworkConfiguration = configuration
-            // The saved settings replaced whatever was applied for this session only.
-            sessionOnlyAddress = nil
+            appliedNetworkConfiguration = address == nil ? configuration : nil
+            sessionOnlyAddress = address
             autoConfigureNote = nil
         }
     }
@@ -1247,8 +1212,7 @@ extension AppModel {
             }
             throughput = throughputHistory.last ?? .zero
         }
-        updateSidebar(sample: throughput)
-        updateMenuPanel(sample: throughput)
+        updateLabels(sample: throughput, panel: true, sidebar: true)
     }
 }
 #endif
