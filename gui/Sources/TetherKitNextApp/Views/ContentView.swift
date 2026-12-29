@@ -151,6 +151,8 @@ struct PaneContent: View {
                 }
                 StatusHeroCard(model: model)
                 LinkKindCard(model: model)
+                    // A minimized overview can skip the entire interval between two running sessions.
+                    .id(model.sessionStartedAt)
                 EnvironmentWarningCard(environment: model.environment)
                 if model.runState == .running {
                     ThroughputCard(model: model)

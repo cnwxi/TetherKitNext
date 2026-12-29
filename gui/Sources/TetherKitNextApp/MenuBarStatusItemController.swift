@@ -16,6 +16,7 @@ final class MenuBarStatusItemController: NSObject, NSWindowDelegate {
         if let button = item.button {
             configureInteraction(button)
             button.imagePosition = .imageLeading
+            button.font = .monospacedSystemFont(ofSize: 11, weight: .medium)
             button.toolTip = Self.appName
             button.setAccessibilityLabel(Self.appName)
         }

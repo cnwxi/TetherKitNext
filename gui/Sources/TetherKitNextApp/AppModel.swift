@@ -21,7 +21,9 @@ final class AppModel {
     /// The two version numbers when the running component differs from this app; nil when they match or are unknown.
     private(set) var helperVersionMismatch: HelperVersionMismatch?
     private(set) var environment: EnvironmentReport?
-    private(set) var devices: [DeviceDescriptor] = []
+    private let inventory = DeviceInventory()
+    var devices: [DeviceDescriptor] { inventory.devices }
+    var selectedDevice: DeviceDescriptor? { inventory.selected }
     /// Only the visible overview and simple layout consume the full counter snapshot.
     private(set) var overviewStatus: SessionStatus = .idle
     @ObservationIgnored private var status: SessionStatus = .idle {
@@ -55,7 +57,10 @@ final class AppModel {
     private(set) var commandLineToolState: CommandLineToolState = .current
 
     /// The device selected in the list; nil means the first one found.
-    var selectedDeviceID: String?
+    var selectedDeviceID: String? {
+        get { inventory.selectedID }
+        set { inventory.selectedID = newValue }
+    }
     /// The user-adjustable part of the session configuration.
     var requestedMTU: UInt32 = 1500
     var adoptDeviceMAC: Bool = true
@@ -129,7 +134,7 @@ final class AppModel {
     let menuPanel = MenuBarPanelDisplay()
     let menuBar = MenuBarDisplay()
     @ObservationIgnored private var sampler = ThroughputSampler()
-    private var sessionStartedAt: Date?
+    private(set) var sessionStartedAt: Date?
     @ObservationIgnored private var mainPane: Pane?
     @ObservationIgnored private var settingsPane: Pane?
     @ObservationIgnored private var settingsVisible = false
@@ -386,6 +391,7 @@ final class AppModel {
 
     private func refresh(forcing forced: Set<PollingPolicy.Work>) async {
         statusReadSucceeded = false
+        if forced.contains(.devices) { inventory.invalidateScan() }
         let reconnecting = !helperAvailability.isAvailable
         if claimPollWork(.helperVersion, forced: reconnecting || forced.contains(.helperVersion),
                          context: pollingContext) {
@@ -430,12 +436,11 @@ final class AppModel {
         let enumerateNow = forced.contains(.devices) || ended
         if !context.sessionActive, !isStoppingSession, (!isStartingSession || enumerateNow),
            claimPollWork(.devices, forced: enumerateNow, context: context) {
-            let listed = try? await client.listDevices()
-            if let freshDevices = listed ?? (forced.contains(.devices) ? [] : nil) {
-                if devices != freshDevices { devices = freshDevices }
-                if let selected = selectedDeviceID, !devices.contains(where: { $0.id == selected }) {
-                    selectedDeviceID = nil
-                }
+            do {
+                inventory.accept(try await client.listDevices())
+            } catch {
+                inventory.invalidateScan()
+                if forced.contains(.devices) { alertMessage = error.localizedDescription }
             }
         }
 
@@ -613,13 +618,6 @@ final class AppModel {
         return applied != networkConfiguration
     }
 
-    var selectedDevice: DeviceDescriptor? {
-        if let selectedDeviceID {
-            return devices.first { $0.id == selectedDeviceID }
-        }
-        return devices.first
-    }
-
     /// The log after filtering and consecutive deduplication.
     ///
     /// Folding comes after filtering: two identical INFO entries in the raw stream may have a trace entry
@@ -652,19 +650,22 @@ final class AppModel {
         // Enumerate again first: turning USB tethering on makes Android re-enumerate with a new bus address, and
         // the list may be up to one refresh period old.
         await refreshDevices()
-        guard statusReadSucceeded, runState != .running, !runState.isTransitional else { return }
+        guard statusReadSucceeded, inventory.scanSucceeded,
+              runState != .running, !runState.isTransitional else { return }
+        guard let device = selectedDevice else {
+            alertMessage = L(.noDeviceDetected)
+            return
+        }
 
         var configuration = SessionConfiguration(mtu: requestedMTU,
                                                  adoptDeviceMAC: adoptDeviceMAC)
         // Bus + address tell apart two devices of the same model; VID/PID are passed too. The C filter requires
         // every given field to match, so if the address went stale and now belongs to another device, the start
         // fails instead of claiming the wrong one.
-        if let device = selectedDevice {
-            configuration.vendorID = device.vendorID
-            configuration.productID = device.productID
-            configuration.busNumber = device.busNumber
-            configuration.deviceAddress = device.deviceAddress
-        }
+        configuration.vendorID = device.vendorID
+        configuration.productID = device.productID
+        configuration.busNumber = device.busNumber
+        configuration.deviceAddress = device.deviceAddress
 
         let started = await authorized { [self] authorization in
             sampler = ThroughputSampler()
@@ -1181,7 +1182,7 @@ extension AppModel {
         helperNeedsApproval = state.needsApproval
         interfaceStyle = state.style
         interfaceStyleAnnouncementPending = state.announcementPending
-        devices = state.devices
+        inventory.accept(state.devices)
         selectedDeviceID = state.selectedDeviceID
         status = state.status
         overviewStatus = state.status
