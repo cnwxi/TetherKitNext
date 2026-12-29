@@ -252,7 +252,8 @@ final class AppModel {
 
     /// The menu bar panel opened: poll at the foreground pace and refresh at once.
     func menuPanelDidAppear() {
-        guard !isMenuPanelVisible else { return }
+        // Snapshot models never start polling. Their sample rates must stay independent of the sampler and helper.
+        guard pollingTask != nil, !isMenuPanelVisible else { return }
         isMenuPanelVisible = true
         publishThroughput(includeHistory: false)
         Task { await refresh() }

@@ -65,9 +65,11 @@ enum UISnapshotRenderer {
                 }
                 let model = AppModel()
                 model.applySnapshotState(scene.state)
+                let expectedThroughput = model.throughput
                 let file = "\(scene.id)-\(appearanceName).png"
                 let method = await capture(scene: scene, model: model,
                                            to: directory.appendingPathComponent(file))
+                assert(model.throughput == expectedThroughput, "Rendering \(scene.id) changed the simulated rates")
                 print("snapshot \(file): \(method)")
                 manifest.append([
                     "order": order, "id": scene.id, "flow": scene.flow, "title": scene.title,
