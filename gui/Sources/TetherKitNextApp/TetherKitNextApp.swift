@@ -19,17 +19,10 @@ struct TetherKitNextApplication: App {
 
     var body: some Scene {
         // No Window scene: the main window is an AppKit NSWindow owned by MainWindowController (see there for why).
-        // The menu bar extra is the only SwiftUI scene; app-wide commands attach to it.
-        MenuBarExtra {
-            MenuBarPanel(model: appDelegate.model)
-        } label: {
-            MenuBarLabel(display: appDelegate.model.menuBar)
-        }
-        .menuBarExtraStyle(.window)
+        // The Settings scene supplies app commands. AppDelegate owns the menu bar item and its panel.
+        Settings { EmptyView() }
         .commands {
             CommandGroup(replacing: .newItem) {}
-            // Without a Window scene SwiftUI provides no File ▸ Close; ⌘W hides the window like the red button
-            // (menu-bar-only mode).
             CommandGroup(after: .newItem) { CloseWindowMenuItem(model: appDelegate.model) }
             CommandGroup(replacing: .appInfo) { AboutMenuItem(model: appDelegate.model) }
             CommandGroup(after: .appInfo) { AppMenuItems(model: appDelegate.model) }
@@ -46,10 +39,11 @@ struct TetherKitNextApplication: App {
 /// Any visible, non-panel window gives `.regular`; none gives `.accessory`.
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    /// The single app model, shared by the main window and the menu bar extra. Owned here (not by the App struct)
+    /// The single app model, shared by the main window and status panel. Owned here (not by the App struct)
     /// because the AppKit-owned main window is created from `applicationDidFinishLaunching`.
     let model = AppModel()
     private var observers: [NSObjectProtocol] = []
+    private var statusItemController: MenuBarStatusItemController?
 
     /// Whether macOS started the app as a login item ("Open at login" in Settings).
     /// Read in applicationWillFinishLaunching, while the launch Apple event is current.
@@ -78,6 +72,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         #endif
         model.start()
+        statusItemController = MenuBarStatusItemController(model: model)
         let windowController = MainWindowController.install(model: model)
         if launchedAsLoginItem {
             // Start quietly in the menu bar; the window is one click away.
@@ -130,8 +125,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// Real document-style windows, as opposed to the menu bar extra's panel, the status item itself, popovers
-    /// and alerts' sheets.
+    /// The status panel and sheets must not bring the Dock icon back.
     private static func isAppWindow(_ window: NSWindow) -> Bool {
         !(window is NSPanel) && window.canBecomeMain
             && window.styleMask.contains(.titled)

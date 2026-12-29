@@ -5,14 +5,12 @@ import TetherKitNextUIModel
 
 /// Owns the main window as a plain AppKit `NSWindow`.
 ///
-/// Why not a SwiftUI `Window` scene (AGENTS.md pitfall 29): with a `MenuBarExtra` alongside, SwiftUI recreates
-/// a closed `Window` scene whenever the windowless app is activated, which clicking the menu bar item does,
-/// and dismissing the resurrected window after the fact still let it flash. With no window scene SwiftUI has
-/// nothing to resurrect. Presentation also becomes deterministic: the window exists from
-/// `applicationDidFinishLaunching`, also for bare `swift run` binaries, and `applicationShouldHandleReopen`
-/// (Dock / Finder double-click in menu-bar-only mode) reaches us. SwiftUI still renders everything inside an
-/// `NSHostingController` with toolbar and title bridging, so `.toolbar` / `.navigationTitle` in ContentView
-/// keep working.
+/// AppKit owns window presentation so menu-bar-only mode can control visibility, activation policy, and the
+/// lifetime of the SwiftUI content tree independently of the Settings command scene and status panel.
+/// The window exists from `applicationDidFinishLaunching`, also for bare `swift run` binaries, and
+/// `applicationShouldHandleReopen` (Dock / Finder double-click in menu-bar-only mode) reaches us. SwiftUI still
+/// renders everything inside an `NSHostingController` with toolbar and title bridging, so `.toolbar` and
+/// `.navigationTitle` in ContentView keep working.
 ///
 /// Closing: `isReleasedWhenClosed = false`, so the red button, File ▸ Close (⌘W) and `close()` only order the
 /// window out. The SwiftUI view tree is dropped while the window is closed (AppModel.showsWindowContent, AGENTS.md

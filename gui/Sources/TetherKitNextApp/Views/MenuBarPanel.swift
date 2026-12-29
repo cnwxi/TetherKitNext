@@ -3,39 +3,13 @@ import SwiftUI
 import TetherKitNextIPC
 import TetherKitNextUIModel
 
-/// The resident label in the menu bar: status icon + real-time rate.
-///
-/// The rate text is shown only while a session is running: "0K" when idle is just noise, and the icon already
-/// makes the state clear. Digits are monospaced so a changing rate does not push the other menu bar items around.
-struct MenuBarLabel: View {
-    let display: MenuBarDisplay
-
-    var body: some View {
-        HStack(spacing: 2) {
-            Image(systemName: display.symbol)
-            MenuBarSpeed(display: display)
-        }
-    }
-}
-
-private struct MenuBarSpeed: View {
-    let display: MenuBarDisplay
-
-    var body: some View {
-        if let text = display.speedText {
-            Text(text)
-                .font(.system(size: 11, weight: .medium, design: .monospaced))
-        }
-    }
-}
-
 /// The small panel shown after clicking the menu bar item.
 ///
 /// Content is what you need to know at a glance: status, rate, interface and address, plus two actions (open
 /// the main window, quit). Configuration, charts and logs stay in the main window; the panel is not a second UI.
 struct MenuBarPanel: View {
     var model: AppModel
-    @Environment(\.dismiss) private var dismiss
+    var dismiss: () -> Void = {}
 
     private var display: MenuBarPanelDisplay { model.menuPanel }
 
@@ -63,9 +37,6 @@ struct MenuBarPanel: View {
         // explicit identity forces a rebuild. The panel would catch up on the next poll anyway, but when the user
         // changes the language from the panel they are looking at it, and a lag would read as "did not take effect".
         .id(model.languageRevision)
-        // While the panel is open the app polls at the foreground pace (PollingPolicy).
-        .onAppear { model.menuPanelDidAppear() }
-        .onDisappear { model.menuPanelDidDisappear() }
     }
 
     private var header: some View {
