@@ -1,4 +1,5 @@
 import SwiftUI
+import TetherKitNextUIModel
 import TetherKitNextIPC
 
 /// The design language of the UI.
@@ -78,12 +79,7 @@ enum Design {
 
     /// The SF Symbol inside the status ring.
     static func statusSymbol(for status: SessionStatus) -> String {
-        switch status.runState {
-        case .idle, .stopped: return "bolt.horizontal"
-        case .starting, .stopping: return "arrow.triangle.2.circlepath"
-        case .running: return status.linkUp ? "bolt.horizontal.fill" : "bolt.horizontal"
-        case .failed: return "exclamationmark.triangle.fill"
-        }
+        MenuBarDisplay.symbol(for: status)
     }
 
     static func logColor(for level: LogLevel) -> Color {
@@ -326,12 +322,6 @@ enum Format {
         let formatter = NumberFormatter()
         formatter.numberStyle = .decimal
         return formatter.string(from: NSNumber(value: value)) ?? "\(value)"
-    }
-
-    /// Fixed-width rate for the menu bar: always three significant characters plus a unit, so the status item
-    /// does not jump around as the rate changes between 1K and 100K.
-    static func compactBitrate(_ bitsPerSecond: Double) -> String {
-        RateFormat.compact(bitsPerSecond)
     }
 
     static func packetsPerSecond(_ value: Double) -> String {

@@ -23,7 +23,7 @@ struct TetherKitNextApplication: App {
         MenuBarExtra {
             MenuBarPanel(model: appDelegate.model)
         } label: {
-            MenuBarLabel(model: appDelegate.model)
+            MenuBarLabel(display: appDelegate.model.menuBar)
         }
         .menuBarExtraStyle(.window)
         .commands {

@@ -108,8 +108,8 @@ final class AppModel {
 
     private let client = HelperClient()
     private var pollingTask: Task<Void, Never>?
-    /// The previous status snapshot, used to compute rates by differencing.
-    private var previousStatus: SessionStatus?
+    let menuBar = MenuBarDisplay()
+    @ObservationIgnored private var sampler = ThroughputSampler()
     private var sessionStartedAt: Date?
     /// The moment of the last device enumeration. A monotonic clock avoids negative intervals when the system time
     /// changes.
@@ -138,10 +138,6 @@ final class AppModel {
     /// Enumeration needs libusb_open to read string descriptors, so it runs much slower than status polling.
     /// A 2-second plug/unplug delay is imperceptible and cuts the overhead to a quarter.
     private static let deviceRefreshInterval: Duration = .seconds(2)
-
-    /// The number of throughput samples kept: one per poll, so the last 60 seconds while a window or the menu bar
-    /// panel is open (500 ms), longer while only the menu bar item polls (PollingPolicy).
-    private static let historyCapacity = 120
 
     /// The number of log lines kept.
     ///
@@ -219,6 +215,7 @@ final class AppModel {
         // out of order.
         guard !isWindowVisible else { return }
         isWindowVisible = true
+        publishThroughput(includeHistory: true)
         Task { await refresh() }
     }
 
@@ -229,6 +226,7 @@ final class AppModel {
 
     /// The main window is about to be shown: rebuild its view tree first, so it never appears empty.
     func mainWindowWillShow() {
+        if !showsWindowContent { publishThroughput(includeHistory: true) }
         showsWindowContent = true
     }
 
@@ -256,6 +254,7 @@ final class AppModel {
     func menuPanelDidAppear() {
         guard !isMenuPanelVisible else { return }
         isMenuPanelVisible = true
+        publishThroughput(includeHistory: false)
         Task { await refresh() }
     }
 
@@ -409,9 +408,11 @@ final class AppModel {
 
 
     private func apply(status fresh: SessionStatus) {
-        defer {
-            previousStatus = fresh
-            status = fresh
+        status = fresh
+        sampler.record(fresh, at: Date())
+        updateMenuBar(showsSpeed: pollingContext.menuBarShowsSpeed)
+        if isWindowVisible || isMenuPanelVisible {
+            publishThroughput(includeHistory: isWindowVisible)
         }
 
         if fresh.runState == .failed, !fresh.fatalMessage.isEmpty {
@@ -432,37 +433,18 @@ final class AppModel {
             autoConfigureNote = nil
             appliedNetworkConfiguration = nil
         }
+    }
 
-        // Both snapshots must come from the same running session with counters that only grew: a reconnect starts
-        // new counters at zero, and a rate computed across that reset would be ~10^19 bit/s, which Swift Charts
-        // tries to lay out on the main thread and freezes the app.
-        guard let previous = previousStatus,
-              fresh.runState == .running, previous.runState == .running,
-              fresh.monotonicNanos > previous.monotonicNanos,
-              fresh.rxBytes >= previous.rxBytes, fresh.txBytes >= previous.txBytes,
-              fresh.rxFrames >= previous.rxFrames, fresh.txFrames >= previous.txFrames else {
-            if fresh.runState != .running {
-                throughput = .zero
-            }
-            return
-        }
+    func updateMenuBar(showsSpeed: Bool) {
+        menuBar.update(status: status, showsSpeed: showsSpeed,
+                       receive: sampler.latest.receiveBitsPerSecond,
+                       transmit: sampler.latest.transmitBitsPerSecond)
+    }
 
-        // The denominator is the library's monotonic clock difference, not our polling period: scheduling stretches
-        // the real interval between pulls, and a fixed period would overestimate the rate.
-        let seconds = Double(fresh.monotonicNanos - previous.monotonicNanos) / 1_000_000_000
-        guard seconds > 0 else { return }
-
-        let sample = ThroughputSample(
-            timestamp: Date(),
-            receiveBitsPerSecond: Double(fresh.rxBytes - previous.rxBytes) * 8 / seconds,
-            transmitBitsPerSecond: Double(fresh.txBytes - previous.txBytes) * 8 / seconds,
-            receivePacketsPerSecond: Double(fresh.rxFrames - previous.rxFrames) / seconds,
-            transmitPacketsPerSecond: Double(fresh.txFrames - previous.txFrames) / seconds)
-
-        throughput = sample
-        throughputHistory.append(sample)
-        if throughputHistory.count > Self.historyCapacity {
-            throughputHistory.removeFirst(throughputHistory.count - Self.historyCapacity)
+    private func publishThroughput(includeHistory: Bool) {
+        if throughput.id != sampler.latest.id { throughput = sampler.latest }
+        if includeHistory, throughputHistory.last?.id != sampler.lastSampleID {
+            throughputHistory = sampler.history
         }
     }
 
@@ -616,9 +598,8 @@ final class AppModel {
         }
 
         let started = await authorized { [self] authorization in
-            throughputHistory.removeAll()
-            // New session's counters start at zero; don't diff against the old session's.
-            previousStatus = nil
+            sampler = ThroughputSampler()
+            publishThroughput(includeHistory: true)
             try await client.startSession(authorization: authorization,
                                           configuration: configuration)
         }
@@ -1145,11 +1126,11 @@ extension AppModel {
             ? Date().addingTimeInterval(-state.connectedFor) : nil
         if let rates = state.rates {
             let now = Date()
-            throughputHistory = (0..<Self.historyCapacity).map { index in
+            throughputHistory = (0..<ThroughputSampler.capacity).map { index in
                 let phase = Double(index) / 9
                 let wobble = 0.75 + 0.25 * sin(phase) * cos(phase / 3)
                 return ThroughputSample(
-                    timestamp: now.addingTimeInterval(Double(index - Self.historyCapacity) * 0.5),
+                    timestamp: now.addingTimeInterval(Double(index - ThroughputSampler.capacity) * 0.5),
                     receiveBitsPerSecond: rates.down * wobble,
                     transmitBitsPerSecond: rates.up * (1.6 - wobble),
                     receivePacketsPerSecond: rates.down * wobble / 12_000,

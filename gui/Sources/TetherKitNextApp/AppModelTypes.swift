@@ -1,20 +1,6 @@
 import Foundation
 import TetherKitNextIPC
 
-/// The instantaneous rate obtained from one sample.
-struct ThroughputSample: Identifiable, Equatable {
-    let id = UUID()
-    let timestamp: Date
-    let receiveBitsPerSecond: Double
-    let transmitBitsPerSecond: Double
-    let receivePacketsPerSecond: Double
-    let transmitPacketsPerSecond: Double
-
-    static let zero = ThroughputSample(timestamp: .distantPast, receiveBitsPerSecond: 0,
-                                       transmitBitsPerSecond: 0, receivePacketsPerSecond: 0,
-                                       transmitPacketsPerSecond: 0)
-}
-
 /// Consecutive repeated logs are folded into one.
 ///
 /// Periodic paths (such as device enumeration every 2 seconds) would otherwise fill the whole column with

@@ -164,6 +164,9 @@ struct SettingsPage: View {
                 Text(L(.autoConfigureNetworkHelp))
             }
             Toggle(L(.menuBarShowSpeed), isOn: $menuBarShowsSpeed)
+                .onChange(of: menuBarShowsSpeed) { _, enabled in
+                    model.updateMenuBar(showsSpeed: enabled)
+                }
             Toggle(L(.launchAtLogin), isOn: $launchAtLogin)
                 .onChange(of: launchAtLogin) { _, enabled in
                     setLaunchAtLogin(enabled)

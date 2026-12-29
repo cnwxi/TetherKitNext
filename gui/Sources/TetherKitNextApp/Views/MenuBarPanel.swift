@@ -8,23 +8,24 @@ import TetherKitNextUIModel
 /// The rate text is shown only while a session is running: "0K" when idle is just noise, and the icon already
 /// makes the state clear. Digits are monospaced so a changing rate does not push the other menu bar items around.
 struct MenuBarLabel: View {
-    var model: AppModel
-    @AppStorage(PreferenceKey.menuBarShowsSpeed) private var showsSpeed = true
+    let display: MenuBarDisplay
 
     var body: some View {
         HStack(spacing: 2) {
-            Image(systemName: Design.statusSymbol(for: model.status))
-            if model.status.runState == .running, showsSpeed {
-                // Fully monospaced + fixed-width RateFormat: the status item keeps one width whatever the rate.
-                Text(speedText)
-                    .font(.system(size: 11, weight: .medium, design: .monospaced))
-            }
+            Image(systemName: display.symbol)
+            MenuBarSpeed(display: display)
         }
     }
+}
 
-    private var speedText: String {
-        "↓\(Format.compactBitrate(model.throughput.receiveBitsPerSecond))"
-            + " ↑\(Format.compactBitrate(model.throughput.transmitBitsPerSecond))"
+private struct MenuBarSpeed: View {
+    let display: MenuBarDisplay
+
+    var body: some View {
+        if let text = display.speedText {
+            Text(text)
+                .font(.system(size: 11, weight: .medium, design: .monospaced))
+        }
     }
 }
 
